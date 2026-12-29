@@ -241,6 +241,7 @@ export class WorkspaceTabsController {
   private isDark = false;
   private locale: StudioLocale = "zh-CN";
   private lastRenderSig = "";
+  private renderedGroup: string | null = null;
   private tabOrder = new TabOrderSnapshot();
   private nextSortAt = performance.now() + AUTO_SORT_INTERVAL_MS;
   private sortTimer: number | null = null;
@@ -900,7 +901,6 @@ export class WorkspaceTabsController {
 
   openGroupRoom(roomId: string): void {
     this.groups.setPendingActive(roomId);
-    this.forceRender = true;
     this.renderCurrent();
     this.groups.open(roomId);
   }
@@ -971,6 +971,8 @@ export class WorkspaceTabsController {
 
     // When a global panel (Settings / Plugins / Roles) is open, no conversation surface exists.
     if (!convSurface || !centerCol) {
+      // The host may remove the old group before mounting the next one.
+      if (this.groups.awaitingGroupPage && this.singleMount?.container.isConnected) return;
       this.hideChrome();
       return;
     }
@@ -1339,7 +1341,7 @@ export class WorkspaceTabsController {
     const pinnedSig = `${this.settings.pinnedProjects.join(",")}/${this.settings.pinnedGroups.join(",")}/${this.settings.hiddenGroups.join(",")}/${this.settings.pinnedThreads.join(",")}`;
     const sortSig = `${this.settings.sortProjectTabsByStatus ? 1 : 0}${this.settings.sortThreadTabsByStatus ? 1 : 0}`;
     const sig = [
-      JSON.stringify([this.groups.active, this.groups.rooms, this.settings.groupTabColors]),
+      JSON.stringify([this.groups.active !== null, this.groups.rooms, this.settings.groupTabColors]),
       multiPane, isPhone, this.state.focusedPaneId, this.state.maximizedPaneId,
       this.settings.enableUnreadGlow, this.settings.enableSquadBar,
       pinnedSig, sortSig,
@@ -1347,6 +1349,15 @@ export class WorkspaceTabsController {
       this.settings.tabLightMotion, this.settings.tabRunningColor, this.isDark, this.locale, tabMetaFingerprint,
     ].join("|");
     if (!this.forceRender && sig === this.lastRenderSig) {
+      if (this.renderedGroup !== this.groups.active && this.singleMount) {
+        this.renderedGroup = this.groups.active;
+        for (const tab of this.singleMount.container.querySelectorAll<HTMLElement>(".remu-group-tab")) {
+          const selected = tab.dataset.remuGroupId === this.groups.active;
+          tab.classList.toggle("is-active", selected);
+          tab.querySelector(".remu-group-select")?.setAttribute("aria-selected", String(selected));
+          if (selected) this.revealTab(tab);
+        }
+      }
       for (const [key, status] of statuses) this.updateBadge(key, status);
       if (order) this.moveTabs(order);
       return;
@@ -1354,6 +1365,7 @@ export class WorkspaceTabsController {
     this.tabButtons.clear();
     this.forceRender = false;
     this.lastRenderSig = sig;
+    this.renderedGroup = this.groups.active;
     this.stripObserver.disconnect();
     if (this.branchTrigger) this.closeContextMenu(true);
 

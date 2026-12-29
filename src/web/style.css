@@ -659,6 +659,22 @@ html[data-cx-ext-tabfold-compact] [data-cx-region="sidebar"] [data-row-key] {
   transition: none !important;
 }
 
+/* A zero-width sidebar also controls the host canvas inset and corner mask.
+   Preserve those tokens during off-screen navigation only. */
+[data-cx-region="app"].remu-hold-zero {
+  --dsh-canvas-inset: 0px !important;
+  --dsh-canvas-gap: 0px !important;
+  --dsh-main-seam-radius: 0px !important;
+}
+.remu-hold-zero :is([data-layout-center-col], [class*="centerCol"]) {
+  transition: none !important;
+  box-shadow: none !important;
+}
+.remu-hold-zero :is([data-layout-center-col], [class*="centerCol"])::after,
+.remu-hold-zero > .remu-single-chrome::before {
+  display: none !important;
+}
+
 .remu-hold-rail > :is([class*="sidebarCol"], [data-side="sidebar"]) {
   visibility: hidden !important;
   opacity: 0 !important;
@@ -3525,12 +3541,7 @@ html[data-platform="darwin"]:not([data-fullscreen], [data-cx-ext-tabfold-pane-mo
   flex: none;
   opacity: 0.78;
 }
-.tabfold-chrome .remu-group-tab:not(.has-status) .remu-group-select {
-  padding-inline-end: 8px;
-}
-.tabfold-chrome.is-compact .remu-group-tab:not(.has-status) .remu-group-select {
-  padding-inline-end: 7px;
-}
+/* Group tabs inherit the same fixed status slot as projects, even when read. */
 
 /* Compact-mode remote host micro-badge. */
 .remu-tab-host.is-compact-host {

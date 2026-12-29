@@ -198,9 +198,14 @@ async function exerciseV15(CollapsedDockController, normalizeSettings, mountSett
   const panelReusedInPlace = find(".remu-dock-panel") === panelRef;
   const stayedOpenAfterClick = find(".remu-collapsed-dock").classList.contains("is-open");
   find('.remu-dock-head [data-remu-dock-action="search"]').click();
+  const priorItem = find('[data-remu-dock-item="group:g1"]');
+  find('nav._panelList_a button[aria-label="插件"]').setAttribute("aria-current","page");
+  sync();
+  if (!priorItem.isConnected) throw Error("native panel selection rebuilt dock");
   // Click top CodexHost button -> opens submenu to the RIGHT with native unhidden panels + Expand Sidebar
   find('.remu-dock-head [data-remu-dock-action="panels"]').click();
   const panelsMenu = find(".remu-dock-panels-menu");
+  if (!find('[data-remu-dock-panel-item="插件"].is-active')) throw Error("stale panel selection");
   const panelsMenuAnchoredRight =
     Boolean(panelsMenu) &&
     parseFloat(panelsMenu.style.left) >= Math.round(panelRef.getBoundingClientRect().left + 244 + 6) &&
@@ -662,8 +667,10 @@ test("v1.5.2 macOS traffic-light Row 1/Row 2 alignment, flush Row 2, and SPA col
           app.removeAttribute("data-sidebar-zero");
           sidebar.className = "";
           sidebar.innerHTML = '<button aria-label="收起侧边栏">Collapse</button>'
-            + '<div data-group-room-id="g1"><span>发布计划</span></div>'
-            + '<div data-group-room-id="g2"><span>设计小组</span></div>';
+            + '<div data-sidebar-group-chats aria-expanded="true"></div>'
+            + '<div data-group-room-id="g1"><span class="title">Release</span></div>';
+          // The selected room is not mounted yet in this temporary sidebar.
+          capture();
           sidebar.querySelector('[aria-label="收起侧边栏"]').onclick = () => {
             collapsedCount += 1;
             renderCollapsed();
@@ -675,16 +682,38 @@ test("v1.5.2 macOS traffic-light Row 1/Row 2 alignment, flush Row 2, and SPA col
       };
       renderCollapsed();
 
+      const center = document.querySelector("[data-layout-center-col]");
+      const dimensions = () => {
+        const box = center.getBoundingClientRect();
+        return [box.x,box.y,box.width,box.height].join(",");
+      };
+      const initial = dimensions();
+      const geometry = [];
       const gt = new GroupTabs();
+      gt.rooms = [{id:"g2",title:"Design"},{id:"g1",title:"Release"}];
+      gt.active = "g2";
+      const snapshots = [];
+      const capture = () => {
+        gt.sync(document,true,()=>{});
+        geometry.push(dimensions()===initial);
+        snapshots.push(gt.rooms.map(r=>r.id).join(","));
+      };
+      gt.setPendingActive("g1");
       gt.open("g1");
       await new Promise((r) => setTimeout(r, 120));
+      capture();
       const endedCollapsed = app.hasAttribute("data-sidebar-collapsed") && !app.classList.contains("remu-hold-rail");
+      // A real expanded sidebar must still reconcile a removed room.
+      sidebar.innerHTML = '<div data-sidebar-group-chats aria-expanded="true"></div><div data-group-room-id="g1"><span class="title">Release</span></div>';
+      app.removeAttribute("data-sidebar-collapsed");
+      app.removeAttribute("data-sidebar-zero");
+      capture();
       document.body.textContent = JSON.stringify({
         projHeight,
         threadHeight,
         projPadLeft,
         threadPadLeft,
-        clickedRooms,
+        geometry, snapshots, clickedRooms,
         expandedCount,
         collapsedCount,
         heldRailDuringExpand,
@@ -700,10 +729,14 @@ test("v1.5.2 macOS traffic-light Row 1/Row 2 alignment, flush Row 2, and SPA col
   const page = path.join(dir, "test.html");
   const css = await readFile("src/web/style.css", "utf8");
   await writeFile(page, `<!doctype html><html data-platform="darwin" style="--dsh-mac-lights-end: 76px; --dsh-mac-lights-bottom: 32px;"><meta charset="utf-8"><style>${css}
+    [data-cx-region="app"] { --dsh-canvas-inset: 8px; }
+    [data-cx-region="app"][data-sidebar-zero] { --dsh-canvas-inset: 0px; }
+    [data-layout-center-col] { grid-column:2;grid-row:2;margin:var(--dsh-canvas-inset) var(--dsh-canvas-inset) var(--dsh-canvas-inset) 0; }
     [data-cx-region="app"] { display: grid; grid-template-columns: 0px 1fr; width: 1200px; height: 700px; }
   </style>
-  <div data-cx-region="app" data-sidebar-collapsed data-sidebar-zero>
+  <div data-cx-region="app" data-cx-ext-tabfold-top-tabs-span data-sidebar-collapsed data-sidebar-zero>
     <div class="_sidebarCol_a"><aside data-cx-region="sidebar" class="_collapsed_a"></aside></div>
+    <div data-layout-center-col></div>
     <div class="remu-single-chrome tabfold-chrome is-compact">
       <div class="remu-proj-row"></div>
       <div class="remu-thread-row"></div>
@@ -721,6 +754,8 @@ test("v1.5.2 macOS traffic-light Row 1/Row 2 alignment, flush Row 2, and SPA col
     threadHeight: 30,
     projPadLeft: 32,
     threadPadLeft: 4,
+    geometry: [true,true,false],
+    snapshots: ["g2,g1","g2,g1","g1"],
     clickedRooms: ["g1"],
     expandedCount: 1,
     collapsedCount: 1,

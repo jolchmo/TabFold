@@ -131,6 +131,9 @@ function applyDisplaySettings(dom: DomBridge, saved: RemuStudioSettings): void {
 function isContentMutation(record: MutationRecord): boolean {
   const target = record.target;
   if (!(target instanceof Element)) return false;
+  // Group transcripts stream outside the conversation surface. Their messages
+  // never own shell controls. Keep observing page swaps and sidebar badges.
+  if (target.closest("[data-group-timeline-scroll]")) return true;
   if (record.attributeName === "aria-busy") {
     return !target.matches("[data-sidebar-browser-frame], [data-harness-trigger]") &&
       !target.querySelector("[data-sidebar-browser-frame], [data-harness-trigger]");

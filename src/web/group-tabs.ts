@@ -114,6 +114,11 @@ export class GroupTabs {
   active: string | null = null;
   private pendingActive: { id: string | null; until: number } | null = null;
   private request?: AbortController;
+  private gapTimer?: number;
+
+  get awaitingGroupPage(): boolean {
+    return this.pendingActive?.id != null && Date.now() < this.pendingActive.until;
+  }
   private retryAfter = 0;
   private navigation = 0;
   private openingCollapsed = false;
@@ -133,16 +138,23 @@ export class GroupTabs {
       this.rooms = [];
       return;
     }
+    window.clearTimeout(this.gapTimer);
     if (this.pendingActive) {
       if (domActive === this.pendingActive.id || Date.now() >= this.pendingActive.until) {
         this.pendingActive = null;
         this.active = domActive;
       } else {
         this.active = this.pendingActive.id;
+        // Recheck even if navigation was cancelled and no further mutation arrives.
+        if (!domActive && this.pendingActive.id !== null)
+          this.gapTimer = window.setTimeout(refresh, Math.max(1, this.pendingActive.until - Date.now() + 1));
       }
     } else {
       this.active = domActive;
     }
+    // Off-screen navigation mounts only a subset of rows. Track the active
+    // page above, but keep the last complete list until the rail is restored.
+    if (this.openingCollapsed || doc.querySelector('[data-cx-region="app"].remu-hold-rail')) return;
     const entries = new Map<string, GroupTab>();
     const expanded = doc.querySelector(heading)?.getAttribute("aria-expanded") === "true";
     for (const row of doc.querySelectorAll<HTMLElement>(rowSelector)) {
@@ -313,7 +325,7 @@ export class GroupTabs {
         button.append(createTabStatus(room.status, opts.appearance));
       }
       button.onclick = event => {
-        if (opts.ignore(event) || selected) return;
+        if (opts.ignore(event) || this.active === room.id) return;
         if (opts.onSelect) opts.onSelect(room);
         else this.open(room.id);
       };
@@ -438,6 +450,7 @@ export class GroupTabs {
   }
 
   dispose() {
+    clearTimeout(this.gapTimer);
     this.pendingActive = null;
     clearTimeout(this.navigation);
     this.request?.abort();

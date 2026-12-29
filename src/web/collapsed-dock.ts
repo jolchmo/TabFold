@@ -293,7 +293,8 @@ export class CollapsedDockController {
     const deviceInfo = settings.showDeviceName
       ? (opts.deviceInfo ?? readCurrentDeviceInfo(settings.deviceAlias, doc))
       : null;
-    const panelSig = readNativePanels(doc).map((p) => [p.label, p.active]);
+    // The native panel menu reads its own live entries on open. Its selection
+    // must not invalidate the drawer or serialize every panel SVG on each sync.
     const sig = JSON.stringify([
       this.style,
       isDark,
@@ -304,7 +305,6 @@ export class CollapsedDockController {
       settings.waveStatus,
       settings.tabLightMotion, settings.tabRunningColor,
       deviceInfo?.label ?? "",
-      panelSig,
       groupItems.map(g => [g.id, g.title, g.subtitle, g.avatarUrl]),
       threadItems.map(t => [t.id, t.title, t.projectKey, t.subtitle, t.customIcon, t.agentSpec,
         settings.threadDecorations[t.id], settings.workspaceTabColors[t.projectKey ?? ""]]),

@@ -309,6 +309,35 @@ async function exerciseHeader(WorkspaceTabsController, normalizeSettings, TabAct
   groups.afterSwitch = order();
   groups.active = find(".remu-proj-row .is-active")?.textContent;
   groups.onlyProjects = !find(".remu-thread-row");
+  // Switching group pages can unmount the old surface before the new one exists.
+  // Clearing an unread badge must not resize a pinned tab or move its neighbour.
+  settings.pinnedGroups = ["A","B"];
+  const rowA = side.querySelector('[data-group-room-id="A"]');
+  rowA.firstElementChild.dataset.groupStatus = "unread";
+  sync();
+  const group = id => find('[data-remu-focus="group:'+id+'"]');
+  const groupBounds = () => [group("A").offsetWidth, group("B").getBoundingClientRect().left];
+  const before = groupBounds();
+  delete rowA.firstElementChild.dataset.groupStatus;
+  sync();
+  const after = groupBounds();
+  const firstButton = group("A");
+  const secondButton = group("B");
+  rowA.onclick = () => surface.removeAttribute("data-group-chat-page");
+  firstButton.click();
+  sync();
+  const gapHidden = find(".remu-single-chrome").hidden;
+  surface.dataset.groupChatPage = "A";
+  sync();
+  const selectedA = group("A").getAttribute("aria-selected");
+  group("B").click();
+  sync();
+  const stable = group("B") === secondButton && group("A") === firstButton;
+  if (String(before)!==String(after) || gapHidden || !stable || selectedA!=="true" ||
+      group("B").getAttribute("aria-selected")!=="true" || surface.dataset.groupChatPage!=="B")
+    throw Error(JSON.stringify({before,after,gapHidden,stable,selectedA}));
+  settings.pinnedGroups = [];
+  sync();
   const editGroup = () => {
     find('.remu-group-tab.is-active').dispatchEvent(new MouseEvent("contextmenu", {bubbles:true,cancelable:true}));
     find('[data-remu-menu-action="customize-group"]').click();

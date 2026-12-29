@@ -31,6 +31,7 @@ test('migrate a profile once, preserve native CodexHost styling and switch compa
   import {mount} from './src/page/index.ts';
   import {IconDecorationManager} from './src/web/icon-decorations.ts';
   import {activate} from './src/web/index.ts';
+  import {SidebarIndex} from './src/web/sidebar-index.ts';
   import {migrateLayout} from './src/web/migrate.ts';
   try{
     localStorage.setItem('remu-studio:subthread-folds:v1','["child"]');
@@ -244,6 +245,25 @@ test('migrate a profile once, preserve native CodexHost styling and switch compa
     await new Promise(r=>setTimeout(r,200));
     const applied=values.theme==='native' && !document.documentElement.getAttributeNames().some(n=>n.includes('tabfold-theme-')) && getComputedStyle(document.body).getPropertyValue('--remu-sidebar').trim()==='rgb(1, 2, 3)';
     const tabs=!!document.querySelector('.remu-single-chrome');
+    const timeline=document.createElement('div');
+    timeline.dataset.groupTimelineScroll="";
+    const groupPage=document.createElement('section');
+    groupPage.dataset.groupChatPage="demo";
+    groupPage.append(timeline);
+    document.querySelector("main").append(groupPage);
+    await wait();
+    const originalScan=SidebarIndex.prototype.scan;
+    let scans=0;
+    SidebarIndex.prototype.scan=function(...args){scans++;return originalScan.apply(this,args)};
+    for(let n=0;n<10;n++){
+      timeline.append(document.createElement("p"));
+      await new Promise(r=>setTimeout(r,80));
+    }
+    const messageScans=scans;
+    groupPage.dataset.groupChatPage="other";
+    await wait();
+    if(messageScans!==0||scans===messageScans) throw Error("message scans "+messageScans+" total "+scans);
+    SidebarIndex.prototype.scan=originalScan;
     close();dispose();
     document.body.textContent=JSON.stringify({copied,isolated,themes,applied,tabs,
       compact:values.compactTabs,wave:values.waveStatus,buttons:values.showTabClose, preserved:values.pinnedProjects[0],clean:!('enableAgentBrowser' in values),
@@ -254,7 +274,7 @@ test('migrate a profile once, preserve native CodexHost styling and switch compa
   const html=path.join(dir,'sample.html');
   await writeFile(html,'<!DOCTYPE html><meta charset=utf-8><style>'+await readFile('src/web/style.css','utf8')+'</style><main><section data-cx-region="conversation"></section></main><div id="settings"></div><script type="module">'+outputFiles[0].text+'</script>');
   const {stdout}=await promisify(execFile)(process.env.CHROME_BIN||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    ['--headless','--no-first-run','--disable-background-networking','--virtual-time-budget=5000','--dump-dom','--user-data-dir='+path.join(dir,'profile'),pathToFileURL(html).href],{timeout:20000,maxBuffer:3000000});
+    ['--headless','--no-first-run','--disable-background-networking','--virtual-time-budget=7500','--dump-dom','--user-data-dir='+path.join(dir,'profile'),pathToFileURL(html).href],{timeout:20000,maxBuffer:3000000});
   const text=stdout.match(/<body[^>]*>([\s\S]*?)<\/body>/)?.[1]?.trim();
   assert.ok(text?.startsWith('{'),text?.slice(0,470));
   assert.deepEqual(JSON.parse(text),{copied:true,isolated:true,themes:0,applied:true,tabs:true,compact:true,wave:true,buttons:false,preserved:'test',clean:true,off:true});

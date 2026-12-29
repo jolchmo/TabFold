@@ -49,13 +49,14 @@ export function holdCollapsedRail(doc: Document, expand: HTMLButtonElement) {
   });
   doc.body.append(copy);
   frame.style.setProperty("--remu-rail-columns", columns);
+  frame.classList.toggle("remu-hold-zero", frame.hasAttribute("data-sidebar-zero"));
   frame.classList.add("remu-hold-rail");
   return (done: () => void) => {
     // React restores the rail after the collapse click, sometimes several frames later.
     const release = () => {
       observer.disconnect();
       clearTimeout(timeout);
-      frame.classList.remove("remu-hold-rail");
+      frame.classList.remove("remu-hold-rail", "remu-hold-zero");
       frame.style.removeProperty("--remu-rail-columns");
       copy.remove();
       done();
