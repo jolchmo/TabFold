@@ -1,20 +1,45 @@
 # 叠页 TabFold
 
-在 CodexHost Web 中，按项目整理会话。上排选项目或群聊，下排切换对话和分支。固定后保留完整标题，取消固定后才能关闭。
+在 CodexHost Web 中，上排切换项目和群聊，下排切换会话和分支。折叠侧栏后，悬停在会话图标上就能看到最新进展。
 
-![项目与会话](assets/tabs.png)
+[下载 TabFold.zip](https://github.com/jolchmo/TabFold/releases/latest/download/TabFold.zip) · [版本记录](https://github.com/jolchmo/TabFold/releases)
+
+![TabFold 双层标签与折叠侧栏的悬停卡片](docs/screenshots/TabFold-private.png)
+
+*实机截图使用示例项目名，已遮盖对话正文，保留空白输入框。*
 
 ## 使用
 
-从正式 Release 下载 TabFold.zip，在 CodexHost 插件管理中导入并启用，刷新 Web 页面。使用旧版 reMU 标签时，建议先备份设置并停用旧版，避免重复渲染。标签栏与悬停卡片依赖 Web 宿主，桌面端管理页本身不提供这些控件。
+- **切换项目和会话**　点选上排项目，下排只显示该项目的会话。右键固定常用标签，取消固定后才能关闭。
+- **查看运行状态**　项目标签、会话标签和侧栏图标上的状态点可以同时显示任务进度。[查看完整界面](docs/screenshots/TabFold-status-private.png)
+- **悬停预览**　折叠侧栏后，悬停查看最新回复和请求。遇到支持的问题时，可以直接在卡片里回答。
+- **自定义外观**　右键标签更换图标或高亮色。也可以在设置里隐藏项目栏或单独关闭侧栏分区。
 
-- 在侧栏折叠时悬停会话图标，查看进度。宿主返回可回答的问题时，可在卡片中提交选择。
-- 右键标签调整图标或顶部高亮。可按需隐藏项目栏和侧栏分区。
+![运行中的项目和会话标签](docs/screenshots/TabFold-running.png)
 
-![悬停预览](assets/preview.png)
-![项目外观](assets/colors.png)
+## 三种折叠侧栏
 
-图片使用演示数据和实际插件组件，宿主区域为模拟布局。
+在 TabFold 设置的「侧栏收起时」中选择样式。选「原生」可恢复 CodexHost 自带的折叠侧栏。
+
+![图标轨、半圆轮盘和悬浮胶囊对比](docs/screenshots/sidebar.png)
+
+- **图标轨**　图标沿左边缘排列，悬停可展开群聊和最近会话列表。
+- **半圆轮盘**　移到左侧边缘展开轮盘，内圈显示群聊，外圈显示会话和快捷操作。会话较多时可用滚轮浏览。
+- **悬浮胶囊**　图标集中在左侧中部，悬停即可查看会话。
+
+图标轨和悬浮胶囊都支持「全部展开」或「仅当前图标」。预览可选择只看标题，或查看进度并回答问题。上图使用实际插件组件和示例数据。
+
+### 功能演示
+
+下面的演示使用插件组件和示例数据。
+
+| 悬停查看计划并回答问题 | 选择项目图标与高亮色 |
+| --- | --- |
+| ![进度与选择](docs/screenshots/preview.png) | ![项目外观](docs/screenshots/colors.png) |
+
+## 安装
+
+下载 [TabFold.zip](https://github.com/jolchmo/TabFold/releases/latest/download/TabFold.zip)，在 CodexHost 插件管理中导入并启用，刷新 Web 页面。使用旧版 reMU 标签时，建议先备份设置并停用旧版，避免重复渲染。标签栏与悬停卡片依赖 Web 宿主，桌面端管理页本身不提供这些控件。
 
 ## 隐私
 
