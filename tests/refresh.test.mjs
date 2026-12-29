@@ -1,0 +1,293 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { build } from "esbuild";
+
+// This runs inside a new browser profile against the actual header and stylesheet, without a host service.
+async function exerciseHeader(WorkspaceTabsController, normalizeSettings, TabActivity, ComposerRefreshGuard, SidebarRefreshGuard, PanelBackBarManager, SidebarLimits) {
+  const find = (selector) => document.querySelector(selector);
+  const root = '.remu-thread-tab[data-remu-thread-id="root"]';
+  const other = '.remu-thread-tab[data-remu-thread-id="other"] .remu-thread-select';
+  const dom = {
+    mark(el, name) { el.setAttribute("data-cx-ext-tabfold-" + name, ""); },
+    unmark(el, name) { el.removeAttribute("data-cx-ext-tabfold-" + name); },
+    mount(el, position) {
+      const container = document.createElement("div");
+      el[position](container);
+      return { container, dispose: () => container.remove() };
+    },
+  };
+  const sessions = new Map(["root", "other", "first", "second"].map((id) =>
+    [id, { id, title: id, status: "", projectKey: "project" }]
+  ));
+  const index = {
+    projects: new Map([["project", { label: "Project", sessionIds: [...sessions.keys()] }]]),
+    sessions,
+    tree: { parents: { first: "root", second: "root" }, handoffs: {}, nodes: {} },
+    isArchived: () => false, isPendingArchive: () => false,
+  };
+  const settings = normalizeSettings({ iconPackStyle: "vector", showTabClose: false, waveStatus: true });
+  const tabActivity = new TabActivity();
+  let current;
+  const tabs = new WorkspaceTabsController(dom, {
+    describeHarness: () => undefined,
+    resolveProjectIcon: () => undefined,
+    openNativeThread(id) { current = id; },
+    onNewChatInProject: async () => true,
+  });
+  function sync(id = current) {
+    current = id;
+    tabs.sync({ tabActivity, doc: document, settings, index, locale: "en", isDark: false, activeSession: { id, workspaceId: "project" } });
+  }
+  sync("root");
+  sync("other");
+  sync("first");
+  const initialTab = find(other);
+  const initialX = initialTab.getBoundingClientRect().left;
+  sessions.get("root").status = "running";
+  sync();
+  const shift = find(other).getBoundingClientRect().left - initialX;
+  const inPlace = initialTab === find(other) && !!find(root + " .remu-thread-activity.is-running");
+  const wave = find(root + " .remu-wave");
+  if (!wave || getComputedStyle(wave, "::before").width !== "2px" || getComputedStyle(wave, "::after").width !== "2px") throw Error("wave missing");
+  const pressed = find(other);
+  pressed.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerId: 1 }));
+  sessions.get("second").status = "waiting";
+  sync();
+  const keptPress = pressed.isConnected;
+  pressed.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, isPrimary: true, pointerId: 1 }));
+  pressed.click();
+  find(root + " .remu-thread-select").click();
+  const resumed = current;
+  find(root + " .remu-thread-subcount").click();
+  const firstChoice = find('[data-remu-menu-action="add-subthread-tab"]').dataset.remuMenuTargetId;
+  const pending = find(root + " .remu-thread-subcount").title;
+  find('[data-remu-menu-action="open-main-thread"]').click();
+  find(other).click();
+  find(root + " .remu-thread-select").click();
+  const afterMain = current;
+
+  function doubleClick(selector) {
+    // The first click can replace the tab row before the second click arrives.
+    for (const detail of [1, 2]) find(selector).dispatchEvent(new MouseEvent("click", { detail, bubbles: true }));
+  }
+  function closeFromMenu(selector, action) {
+    find(selector).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    find(`[data-remu-menu-action="${action}"]`)?.click();
+    return !find(selector);
+  }
+  const draft = "[data-remu-draft]";
+  const branch = '.remu-sub-tab[data-remu-thread-id="first"]';
+  const newDraft = async () => {
+    find(".remu-thread-row .remu-strip-add-btn").click();
+    await Promise.resolve();
+  };
+  const compact = !find(".remu-tab-close, .remu-sub-close-btn");
+  const branchClosed = closeFromMenu(branch, "close-subtab");
+  doubleClick(other);
+  const threadClosed = !find(other) && current === "root";
+  await newDraft();
+  const compactDraft = !find(draft + " .remu-tab-close");
+  doubleClick(draft);
+  const draftClosed = !find(draft);
+  await newDraft();
+  const draftMenu = closeFromMenu(draft, "close-tab");
+  const beforeClose = tabs.state;
+  const projectClosed = closeFromMenu(".remu-proj-tab", "close-project-tab");
+  tabs.state = beforeClose;
+  sync("other");
+  sync("root");
+  settings.compactTabs = true;
+  settings.useTabLights = true;
+  settings.showTabClose = true;
+  sync();
+  tabs.handleSplitWithThread(tabs.state.primaryPaneId, "right", "project", "other");
+  settings.showProjectRow = false;
+  sync();
+  if (find(".remu-pane .remu-proj-row") || find(".remu-shared-projects") || document.querySelectorAll(".remu-thread-row.is-top-row .remu-pane-actions").length !== 2) throw Error("split without project row");
+  settings.showProjectRow = true;
+  sync();
+  const group = find(".remu-project-split");
+  if (group?.querySelectorAll(".remu-proj-row").length !== 1 ||
+      group.querySelectorAll(".remu-thread-row").length !== 2 ||
+      !group.querySelector(".remu-shared-projects .remu-tab-close")) throw Error("shared project row missing " + JSON.stringify(tabs.state.root) + " " + group?.className);
+  tabs.dispose();
+
+  const toolbar = document.createElement("div");
+  toolbar.setAttribute("data-composer-toolbar", "");
+  toolbar.innerHTML = `<div data-composer-tools><div class="_modes_a">
+    <button aria-label="Access mode, current: Full access"><span class="_triggerLabel_a">Full access</span></button>
+    </div></div><div style="display:flex;justify-content:end">
+    <button id="mic">Mic</button><div class="_controls_b"><button title="Astra" aria-haspopup="menu">
+    <span class="_triggerLabel_b">Astra</span></button></div></div>`;
+  find('[data-cx-region="conversation"]').append(toolbar);
+  const guard = new ComposerRefreshGuard(dom);
+  guard.sync({ id: "root" });
+  const mic = find("#mic");
+  const x = mic.getBoundingClientRect().x;
+  const model = find("button[title=Astra]");
+  find("button[aria-label^='Access mode']").remove();
+  model.firstElementChild.textContent = model.title = "Loading models…";
+  await Promise.resolve();
+  const micShift = mic.getBoundingClientRect().x - x;
+  const held = [...toolbar.querySelectorAll("[inert]")].map(el => el.textContent.trim());
+  guard.sync({ id: "other" });
+  const switched = !toolbar.querySelector("[inert]") && model.getBoundingClientRect().width > 0;
+  guard.dispose();
+
+  const sidebar = document.createElement("aside");
+  sidebar.setAttribute("data-cx-region", "sidebar");
+  sidebar.innerHTML = `<div class="logoRow"><span class="brand"></span></div><div class="newSessionRow"></div>
+    <div class="sectionHeader"><div class="headerActions"><button class="iconButton wide">+</button></div></div>
+    <div data-sidebar-custom-section><div data-row-key="section:a"><span class="trailing"><button>New</button></span></div></div>
+    <span data-project-activity="done"><span data-state="done"></span></span>`;
+  document.body.append(sidebar);
+  const limits = new SidebarLimits(dom);
+  const block = document.createElement("div");
+  block.innerHTML = '<div data-sidebar-order-block="groups"><div data-sidebar-group-chats aria-expanded="true">Groups</div><div class="_rows_a" style="display:flex;flex-direction:column;gap:1px"></div></div><div data-sidebar-order-block="recents"><div>Recent</div><div class="_groupSessions_a"></div></div>';
+  sidebar.append(block);
+  const g = find("._rows_a"), r = find("._groupSessions_a");
+  const fill = (list,n) => {
+    list.replaceChildren();
+    for(let i=0;i<n;i++){
+      const row = document.createElement("div");
+      row.style.height = "30px";
+      if(list===g) row.dataset.groupRoomId=String(i);
+      else {row.dataset.rowKey="recent:"+i; if(i) row.style.marginTop="4px";}
+      list.append(row);
+    }
+  };
+  fill(g,3);fill(r,5);
+  const more = document.createElement("button");
+  more.dataset.rowKey="overflow:recents";
+  more.textContent="Show 5 more";
+  more.onclick=()=>fill(r,10);
+  r.append(more);
+  limits.sync(settings);
+  limits.sync(settings);
+  if(g.clientHeight!==92 || r.clientHeight!==234 || r.scrollHeight!==336) throw Error("default sidebar sizes "+g.clientHeight+" "+r.clientHeight+" "+r.scrollHeight);
+  const auto={...settings,sidebarRecentLimit:-1};
+  limits.sync(auto);
+  r.scrollTop=1000;
+  limits.sync(auto);
+  if(r.scrollTop!==102 || r.clientHeight!==234 || g.scrollTop!==0) throw Error("3+7 scroll");
+  fill(g,1);limits.sync(auto);
+  if(r.clientHeight!==302) throw Error("1+9");
+  limits.sync({...auto,hideSidebarGroups:true});
+  if(r.clientHeight!==336) throw Error("hidden group budget");
+  fill(g,8);fill(r,4);
+  limits.sync({...auto,sidebarGroupLimit:-1});
+  if(g.clientHeight!==185 || r.clientHeight!==132) throw Error("6+4");
+  limits.sync({...settings,nativeHostUI:true});
+  if(g.clientHeight!==247 || block.querySelector("[data-cx-ext-tabfold-scroll-list]")) throw Error("restore native");
+  limits.dispose();block.remove();
+  const header = new SidebarRefreshGuard(dom);
+  header.sync();
+  const dot = find("[data-project-activity]");
+  const add = find(".headerActions > button");
+  const actions = find(".trailing");
+  add.remove();
+  actions.remove();
+  dot.dataset.projectActivity = "ongoing";
+  dot.innerHTML = '<svg data-state="ongoing"></svg>';
+  await Promise.resolve();
+  const stable = !!find(".headerActions [inert] button") && !!find("[data-sidebar-custom-section] [inert] button") &&
+    !!find('[inert] [data-state="done"]') && !find('[data-state="ongoing"]').checkVisibility();
+  find(".headerActions").prepend(add);
+  find('[data-row-key="section:a"]').append(actions);
+  dot.dataset.projectActivity = "warning";
+  dot.innerHTML = '<span data-state="warning">!</span>';
+  await Promise.resolve();
+  const restored = !sidebar.querySelector("[inert]") && dot.textContent === "!";
+  header.dispose();
+  const app = document.createElement("div");
+  app.dataset.cxRegion = "app";
+  app.innerHTML = `<div class="remu-single-chrome" data-cx-web-ext-mount="tabfold"></div>
+    <div data-phone-stage style="display:contents"><main data-layout-center-col><div data-slot="main"></div></main></div>`;
+  document.body.append(app);
+  const panel = app.querySelector("[data-slot=main]");
+  let returned = "";
+  const back = new PanelBackBarManager(dom, () => { returned = "fallback"; });
+  const navigation = [];
+  for (const content of ["<div data-split-workspace></div>", "<div data-plugins-section></div>",
+    "<div data-roles-page></div>", "", "<div data-cx-region='conversation'></div>"]) {
+    panel.innerHTML = content;
+    back.sync(document, "en", "Current thread");
+    const button = app.querySelector(".remu-panel-back-btn");
+    navigation.push(button ? button.closest("[data-layout-center-col]")?.innerText.trim() ?? "misplaced" : null);
+    if (panel.querySelector("[data-plugins-section]")) {
+      const close = document.createElement("button");
+      close.dataset.panelClose = "";
+      close.onclick = () => { returned = "native"; };
+      panel.firstChild.append(close);
+      button?.click();
+    }
+  }
+  back.dispose();
+  return { navigation, returned, shift, inPlace, keptPress, resumed, firstChoice, pending, afterMain, micShift, held, switched, stable, restored,
+    compact, branchClosed, threadClosed, compactDraft, draftClosed, draftMenu, projectClosed };
+}
+
+test("workspace tabs, composer and sidebar stay put during transient host updates", { timeout: 30000 }, async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "remu-header-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const chrome = process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  const { outputFiles } = await build({
+    stdin: {
+      contents: `
+        import { WorkspaceTabsController } from "./src/web/workspace-tabs.ts";
+        import { TabActivity } from "./src/web/tab-activity.ts";
+        import { normalizeSettings } from "./src/shared/settings.ts";
+        import { ComposerRefreshGuard } from "./src/web/composer-refresh.ts";
+        import { SidebarLimits } from "./src/web/sidebar-limits.ts";
+        import { SidebarRefreshGuard } from "./src/web/sidebar-refresh.ts";
+        import { PanelBackBarManager } from "./src/web/panel-back-bar.ts";
+        try {
+          document.body.textContent = JSON.stringify(await (${exerciseHeader})(
+            WorkspaceTabsController, normalizeSettings, TabActivity, ComposerRefreshGuard, SidebarRefreshGuard, PanelBackBarManager, SidebarLimits
+          ));
+        } catch (error) { document.body.textContent = String(error.stack); }
+      `,
+      resolveDir: process.cwd(),
+    },
+    bundle: true, platform: "browser", format: "esm", write: false,
+  });
+  const page = path.join(dir, "test.html");
+  const css = await readFile("src/web/style.css", "utf8");
+  await writeFile(page, `<!doctype html><meta charset="utf-8"><style>${css}</style>
+    <main><section data-cx-region="conversation"></section></main>
+    <script type="module">${outputFiles[0].text}</script>`);
+  const { stdout } = await promisify(execFile)(chrome, [
+    "--headless", "--no-first-run", "--disable-background-networking", "--dump-dom",
+    "--user-data-dir=" + path.join(dir, "profile"), pathToFileURL(page).href,
+  ], { timeout: 20000, maxBuffer: 2 * 1024 * 1024 });
+  const result = stdout.match(/<body[^>]*>([\s\S]*?)<\/body>/)?.[1]?.trim();
+  assert.ok(result?.startsWith("{"), result?.slice(0, 500) || "Header fixture did not run");
+  const actual = JSON.parse(result);
+  assert.equal(actual.shift, 0);
+  assert.equal(actual.inPlace, true);
+  assert.equal(actual.keptPress, true);
+  assert.equal(actual.resumed, "first");
+  assert.equal(actual.firstChoice, "second");
+  assert.match(actual.pending, /1 waiting/);
+  assert.equal(actual.afterMain, "root");
+  assert.equal(actual.compact, true);
+  assert.equal(actual.branchClosed, true);
+  assert.equal(actual.threadClosed, true);
+  assert.equal(actual.compactDraft, true);
+  assert.equal(actual.draftClosed, true);
+  assert.equal(actual.draftMenu, true);
+  assert.equal(actual.projectClosed, true);
+  assert.equal(actual.micShift, 0);
+  assert.deepEqual(actual.held, ["Full access", "Astra"]);
+  assert.equal(actual.switched, true);
+  assert.equal(actual.stable, true);
+  assert.equal(actual.restored, true);
+  assert.deepEqual(actual.navigation, [null, "Back to Chat", "Back to Chat", null, null]);
+  assert.equal(actual.returned, "native");
+});

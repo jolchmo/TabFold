@@ -1,0 +1,34 @@
+{
+  "manifestVersion": 2,
+  "id": "tabfold",
+  "version": "1.8.3",
+  "name": {
+    "zh-CN": "叠页 TabFold",
+    "en": "TabFold"
+  },
+  "description": {
+    "zh-CN": "按项目、会话和分支整理标签。快速切换群聊、分屏查看对话，悬停预览最新进展。",
+    "en": "Organize projects, conversations and branches in tabs. Switch between group chats, split the view and preview recent activity."
+  },
+  "author": "TabFold",
+  "categories": [
+    "appearance",
+    "interface"
+  ],
+  "icon": "assets/icon.png",
+  "screenshots": ["assets/tabs.png", "assets/preview.png", "assets/colors.png"],
+  "page": {
+    "apiVersion": 1,
+    "entry": "page/index.mjs",
+    "style": "page/style.css",
+    "title": {
+      "zh-CN": "叠页 TabFold",
+      "en": "TabFold"
+    }
+  },
+  "web": {
+    "apiVersion": 1,
+    "entry": "web/index.mjs",
+    "style": "web/style.css"
+  }
+}
