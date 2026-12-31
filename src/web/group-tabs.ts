@@ -17,6 +17,27 @@ export interface GroupTab {
 const rowSelector = '[data-cx-region="sidebar"] [data-group-room-id]';
 const heading = '[data-sidebar-group-chats][aria-expanded]';
 
+const ROOM_WAIT_MS = 3000;
+function findRoom(id: string) {
+  return [...document.querySelectorAll<HTMLElement>(rowSelector)]
+    .find(row => !row.hasAttribute("data-group-prefix") && row.dataset.groupRoomId === id);
+}
+
+function hostLabel(tab: HTMLElement) {
+  return (tab.querySelector("[data-st-label]") ?? tab).textContent?.trim() ?? "";
+}
+
+function roomScope(doc: Document) {
+  const tabs = [...doc.querySelectorAll<HTMLButtonElement>(
+    '[data-cx-region="sidebar"] [class*="tabBarRow"] [role="tablist"] button[role="tab"]'
+  )];
+  const selected = tabs.find(tab => tab.getAttribute("aria-selected") === "true");
+  // CodexHost puts the unfiltered option first, before Local and remote hosts.
+  const all = tabs[0];
+  if (tabs.length < 2 || !selected || !all) return;
+  return { tabs, selected, all };
+}
+
 const placementKey = "tabfold:group-positions:v1";
 const RPC_COOLDOWN_MS = 15000;
 
@@ -120,11 +141,14 @@ export class GroupTabs {
     return this.pendingActive?.id != null && Date.now() < this.pendingActive.until;
   }
   private retryAfter = 0;
-  private navigation = 0;
-  private openingCollapsed = false;
-  private queuedCollapsedId: string | null = null;
+  private navigating = false;
+  private queuedId: string | null = null;
+  private wake?: () => void;
+  private cancelled = false;
+  private refresh?: () => void;
 
   setPendingActive(id: string | null): void {
+    if (id === null) this.cancelNavigation();
     this.active = id;
     this.pendingActive = { id, until: Date.now() + 700 };
   }
@@ -138,7 +162,10 @@ export class GroupTabs {
       this.rooms = [];
       return;
     }
+    this.refresh = refresh;
     window.clearTimeout(this.gapTimer);
+    if (this.pendingActive && this.navigating && !this.cancelled)
+      this.pendingActive.until = Date.now() + 700;
     if (this.pendingActive) {
       if (domActive === this.pendingActive.id || Date.now() >= this.pendingActive.until) {
         this.pendingActive = null;
@@ -146,7 +173,7 @@ export class GroupTabs {
       } else {
         this.active = this.pendingActive.id;
         // Recheck even if navigation was cancelled and no further mutation arrives.
-        if (!domActive && this.pendingActive.id !== null)
+        if (this.pendingActive.id !== null && !this.navigating)
           this.gapTimer = window.setTimeout(refresh, Math.max(1, this.pendingActive.until - Date.now() + 1));
       }
     } else {
@@ -154,7 +181,7 @@ export class GroupTabs {
     }
     // Off-screen navigation mounts only a subset of rows. Track the active
     // page above, but keep the last complete list until the rail is restored.
-    if (this.openingCollapsed || doc.querySelector('[data-cx-region="app"].remu-hold-rail')) return;
+    if (this.navigating || doc.querySelector('[data-cx-region="app"].remu-hold-rail')) return;
     const entries = new Map<string, GroupTab>();
     const expanded = doc.querySelector(heading)?.getAttribute("aria-expanded") === "true";
     for (const row of doc.querySelectorAll<HTMLElement>(rowSelector)) {
@@ -167,16 +194,20 @@ export class GroupTabs {
         }
       }
     }
-    if (expanded) {
+    const scope = roomScope(doc);
+    const filtered = scope && scope.selected !== scope.all;
+    if (expanded && !filtered && !doc.querySelector("[data-group-loading]")) {
       this.request?.abort();
       this.request = undefined;
       this.retryAfter = 0;
       this.rooms = [...entries.values()];
       return;
     }
-    // A collapsed sidebar unmounts its rows. Retain previous room metadata and refresh via RPC.
-    for (const room of this.rooms) if (!entries.has(room.id)) entries.set(room.id, room);
-    this.rooms = [...entries.values()];
+    // A filtered or unmounted list cannot prove deletion. Keep global ordering
+    // and let the unfiltered RPC reconcile real removals.
+    const merged = new Map(this.rooms.map(room => [room.id,room]));
+    for (const room of entries.values()) merged.set(room.id,room);
+    this.rooms = [...merged.values()];
     if (this.request || Date.now() < this.retryAfter || doc.hidden || !/^https?:$/.test(doc.location.protocol)) return;
     this.retryAfter = Date.now() + RPC_COOLDOWN_MS;
     const controller = this.request = new AbortController();
@@ -348,111 +379,122 @@ export class GroupTabs {
   }
 
   open(id: string) {
-    const clickRow = () => {
-      const row = [...document.querySelectorAll<HTMLElement>(rowSelector)].find(el => el.dataset.groupRoomId === id);
-      row?.click();
-      return !!row;
-    };
-    clearTimeout(this.navigation);
-    if (clickRow()) return;
-    const toggle = document.querySelector<HTMLElement>(heading + '[aria-expanded="false"]');
-    if (toggle) {
-      toggle.click();
-      this.navigation = window.setTimeout(() => {
-        const clicked = clickRow();
-        if (toggle.getAttribute("aria-expanded") === "true") toggle.click();
-        if (!clicked) this.fallbackAssign(id);
-      }, 120);
+    // A second click can arrive while the off-screen sidebar looks expanded
+    // to the DOM. Do not start another navigation or restore the wrong filter.
+    if (this.navigating) {
+      this.queuedId = id;
+      this.wake?.();
       return;
     }
-    // Sidebar is collapsed so group rows are unmounted. Hold the collapsed rail visually
-    // while briefly mounting the sidebar off-screen to trigger in-page SPA navigation
-    // without popping out the sidebar or reloading the page!
+    const row = findRoom(id);
+    if (row) {
+      row.click();
+      return;
+    }
     const expand = document.querySelector<HTMLButtonElement>(expandSelector);
-    if (expand) {
-      if (this.openingCollapsed) {
-        this.queuedCollapsedId = id;
-        return;
-      }
-      void this.openWhileCollapsed(id, expand);
-      return;
-    }
-    this.fallbackAssign(id);
+    void this.openFiltered(id, expand);
   }
 
-  private fallbackAssign(id: string) {
-    const url = new URL("./", document.baseURI);
-    url.searchParams.set("room", id);
-    location.assign(url.href);
-  }
-
-  private async openWhileCollapsed(id: string, expand: HTMLButtonElement): Promise<void> {
-    this.openingCollapsed = true;
-    this.queuedCollapsedId = null;
-    const release = holdCollapsedRail(document, expand);
-    let expandedHeading: HTMLElement | null = null;
-    let targetId = id;
+  private async openFiltered(id: string, expand: HTMLButtonElement | null) {
+    this.cancelled = false;
+    this.navigating = true;
+    const release = expand && holdCollapsedRail(document, expand);
+    let previous: HTMLButtonElement | undefined;
+    let previousLabel = "";
+    let openedHeading = false;
+    let target = id;
     let clicked = false;
+    const observer = new MutationObserver(() => this.wake?.());
+    const root = document.querySelector('[data-cx-region="app"]') ?? document.body;
+    observer.observe(root, { subtree:true, childList:true, attributes:true,
+      attributeFilter:["aria-expanded","aria-selected","data-group-room-id"] });
     try {
-      expand.click();
-      while (true) {
-        clicked = false;
-        const deadline = Date.now() + 1200;
-        while (Date.now() < deadline) {
-          if (this.queuedCollapsedId) {
-            targetId = this.queuedCollapsedId;
-            this.queuedCollapsedId = null;
-          }
-          const row = [...document.querySelectorAll<HTMLElement>(rowSelector)].find(
-            el => el.dataset.groupRoomId === targetId,
-          );
-          if (row) {
-            row.click();
-            clicked = true;
-            break;
-          }
-          if (!expandedHeading) {
-            const h = document.querySelector<HTMLElement>(heading + '[aria-expanded="false"]');
-            if (h) {
-              expandedHeading = h;
-              h.click();
-            }
-          }
-          await new Promise((r) => window.setTimeout(r, 25));
+      expand?.click();
+      let deadline = Date.now() + ROOM_WAIT_MS;
+      while (!this.cancelled) {
+        if (this.queuedId) {
+          target = this.queuedId;
+          this.queuedId = null;
+          deadline = Date.now() + ROOM_WAIT_MS;
         }
-        if (this.queuedCollapsedId && this.queuedCollapsedId !== targetId) {
-          targetId = this.queuedCollapsedId;
-          this.queuedCollapsedId = null;
+        const row = findRoom(target);
+        if (row) {
+          this.setPendingActive(target);
+          row.click();
+          clicked = true;
+          // Let the host commit the selection before returning to the prior scope.
+          await new Promise(resolve => window.setTimeout(resolve, 16));
+          break;
+        }
+        if (Date.now() >= deadline) break;
+        const toggle = document.querySelector<HTMLElement>(heading + '[aria-expanded="false"]');
+        if (toggle && !openedHeading) {
+          openedHeading = true;
+          toggle.click();
           continue;
         }
-        break;
-      }
-      if (clicked) {
-        await new Promise((r) => window.setTimeout(r, 16));
-      }
-      if (expandedHeading?.getAttribute("aria-expanded") === "true") {
-        expandedHeading.click();
-      }
-      document.querySelector<HTMLButtonElement>(collapseSelector)?.click();
-      if (!clicked) this.fallbackAssign(targetId);
-    } finally {
-      const finish = () => {
-        this.openingCollapsed = false;
-        const nextId = this.queuedCollapsedId;
-        this.queuedCollapsedId = null;
-        if (nextId && nextId !== targetId) {
-          this.open(nextId);
+        // The host removes remote rooms entirely when Local is selected.
+        // All is only a search scope; never select by display name.
+        const scope = roomScope(document);
+        if (!previous && scope && scope.selected !== scope.all && !scope.all.disabled) {
+          previous = scope.selected;
+          previousLabel = hostLabel(previous);
+          scope.all.click();
+          continue;
         }
+        await new Promise<void>(resolve => {
+          const timer = window.setTimeout(() => this.wake?.(), Math.max(1, deadline - Date.now()));
+          this.wake = () => {
+            clearTimeout(timer);
+            this.wake = undefined;
+            resolve();
+          };
+        });
+      }
+    } finally {
+      observer.disconnect();
+      if (openedHeading) document.querySelector<HTMLElement>(heading + '[aria-expanded="true"]')?.click();
+      if (previous) {
+        const scope = roomScope(document);
+        if (scope && scope.selected === scope.all) {
+          const matches = scope.tabs.filter(t => hostLabel(t) === previousLabel);
+          const original = scope.tabs.includes(previous) ? previous : matches.length === 1 ? matches[0] : undefined;
+          original?.click();
+        }
+      }
+      if (expand) document.querySelector<HTMLButtonElement>(collapseSelector)?.click();
+      const finish = () => {
+        this.navigating = false;
+        const next = this.queuedId;
+        this.queuedId = null;
+        if (this.cancelled) return;
+        if (next && (!clicked || next !== target)) {
+          this.open(next);
+          return;
+        }
+        if (!clicked) {
+          this.pendingActive = null;
+          this.active = document.querySelector<HTMLElement>("[data-group-chat-page]")?.dataset.groupChatPage || null;
+          this.retryAfter = 0;
+        }
+        this.refresh?.();
       };
       if (release) release(finish);
       else finish();
     }
   }
 
+  private cancelNavigation() {
+    this.cancelled = true;
+    this.queuedId = null;
+    this.wake?.();
+  }
+
   dispose() {
     clearTimeout(this.gapTimer);
     this.pendingActive = null;
-    clearTimeout(this.navigation);
+    this.cancelNavigation();
+    this.refresh = undefined;
     this.request?.abort();
     this.request = undefined;
     this.retryAfter = 0;

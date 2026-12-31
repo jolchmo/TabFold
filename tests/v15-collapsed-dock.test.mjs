@@ -764,3 +764,81 @@ test("v1.5.2 macOS traffic-light Row 1/Row 2 alignment, flush Row 2, and SPA col
     endedCollapsed: true,
   });
 });
+
+test("remote group switch under the Local host filter never reloads or reopens the rail", {timeout:30000}, async t=>{
+  const dir=await mkdtemp(path.join(tmpdir(),"tabfold-remote-room-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const chrome=process.env.CHROME_BIN||"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  async function scenario(GroupTabs){
+    const app=document.querySelector("main"),side=document.querySelector("aside"),page=document.querySelector("section");
+    let scope="local",expanded=false,delay=80;
+    const clicked=[],reloads=[];
+    const gt=new GroupTabs();
+    gt.fallbackAssign=id=>reloads.push(id);
+    gt.rooms=["remote:A","remote:B","local"].map(id=>({id,title:"Demo",isRemote:id!=="local"}));
+    const sync=()=>gt.sync(document,true,()=>sync());
+    const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+    function collapsed(){
+      app.setAttribute("data-sidebar-zero","");
+      app.setAttribute("data-sidebar-collapsed","");
+      side.innerHTML='<button aria-label="打开侧边栏"></button>';
+      side.firstChild.onclick=mount;
+    }
+    function mount(){
+      app.removeAttribute("data-sidebar-zero");
+      app.removeAttribute("data-sidebar-collapsed");
+      side.innerHTML='<button aria-label="收起侧边栏"></button><div class="_tabBarRow_x"><div role="tablist"></div></div><button data-sidebar-group-chats></button><div class="rows"></div>';
+      side.firstChild.onclick=collapsed;
+      for(const key of ["all","local"]){
+        const tab=document.createElement("button");
+        tab.setAttribute("role","tab");tab.setAttribute("aria-selected",String(key===scope));
+        tab.innerHTML='<span data-st-label>'+(key==="all"?"全部":"本机")+'</span>';
+        tab.onclick=()=>{scope=key;mount()};
+        side.querySelector('[role="tablist"]').append(tab);
+      }
+      const title=side.querySelector('[data-sidebar-group-chats]');
+      title.setAttribute("aria-expanded",String(expanded));
+      title.onclick=()=>{expanded=!expanded;mount()};
+      const rows=side.lastChild;
+      const add=id=>{
+        const row=document.createElement("div");
+        row.dataset.groupRoomId=id;
+        row.innerHTML='<span class="_title_x">Demo</span>';
+        row.onclick=()=>{clicked.push(id);page.dataset.groupChatPage=id;sync()};
+        rows.append(row);
+      };
+      if(expanded){
+        add("local");
+        if(scope==="all")setTimeout(()=>{add("remote:A");add("remote:B")},delay);
+      }
+      sync();
+    }
+    const open=id=>{gt.setPendingActive(id);gt.open(id)};
+    collapsed();
+    open("remote:A");
+    await wait(1350);
+    if(reloads.length||clicked.join()!=="remote:A")throw Error("first switch "+JSON.stringify({clicked,reloads}));
+    if(scope!=="local"||expanded||!app.hasAttribute("data-sidebar-zero")||app.classList.contains("remu-hold-rail"))throw Error("sidebar not restored");
+    open("remote:B");await wait(10);open("remote:A");await wait(10);open("remote:B");
+    await wait(500);
+    if(clicked.join()!=="remote:A,remote:B"||scope!=="local"||expanded)throw Error("latest click "+clicked);
+    expanded=true;mount();
+    if(!gt.rooms.some(r=>r.id==="remote:A"))throw Error("filtered list lost remote tab");
+    delay=900;open("remote:A");await wait(780);sync();
+    if(gt.active!=="remote:A")throw Error("pending selection reverted too early");
+    await wait(450);
+    if(clicked.at(-1)!=="remote:A"||scope!=="local"||!expanded||app.hasAttribute("data-sidebar-zero"))throw Error("expanded navigation");
+    collapsed();open("missing");await wait(4400);sync();
+    if(reloads.length||scope!=="local"||gt.active!=="remote:A"||!app.hasAttribute("data-sidebar-zero")||clicked.length!==3)throw Error("missing room fallback");
+    gt.dispose();
+  }
+  const {outputFiles}=await build({stdin:{resolveDir:process.cwd(),contents:`
+    import {GroupTabs} from "./src/web/group-tabs.ts";
+    try{await (${scenario})(GroupTabs);document.body.textContent="passed"}
+    catch(e){document.body.textContent=String(e.stack)}
+  `},bundle:true,write:false,format:"esm"});
+  const file=path.join(dir,"test.html");
+  await writeFile(file,`<!DOCTYPE html><meta charset=utf-8><main data-cx-region="app" style="display:grid;grid-template-columns:0px 1fr"><div class="_sidebarCol_x"><aside data-cx-region="sidebar"></aside></div><section data-group-chat-page="local"></section></main><script type="module">${outputFiles[0].text}</script>`);
+  const {stdout}=await promisify(execFile)(chrome,["--headless","--no-first-run","--disable-background-networking","--dump-dom","--virtual-time-budget=9000","--user-data-dir="+path.join(dir,"profile"),pathToFileURL(file).href],{maxBuffer:4000000});
+  assert.equal(stdout.match(/<body[^>]*>([\s\S]*?)<\/body>/)?.[1]?.trim().slice(0,350),"passed");
+});

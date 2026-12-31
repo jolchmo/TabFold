@@ -1,7 +1,7 @@
 {
   "manifestVersion": 2,
   "id": "tabfold",
-  "version": "1.8.6",
+  "version": "1.8.7",
   "name": {
     "zh-CN": "叠页 TabFold",
     "en": "TabFold"
